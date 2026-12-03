@@ -3,3 +3,5 @@ __pycache__/
 *.sqlite*
 .venv/
 .env
+# Keep local training exports out of Git; intentional fixtures use .ndjson.
+*.jsonl

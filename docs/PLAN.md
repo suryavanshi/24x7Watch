@@ -31,3 +31,19 @@ Use one worker per organization/database for the MVP. Deduplicate using event ID
 ## MVP tradeoffs
 
 A `repo.update_settings` event with `data.private: false` reports a setting being set to public, not proof it transitioned from private. Bulk read detection uses fixed 10-minute UTC buckets: it is replayable and avoids alerting on repeated reads of one repository, but can miss activity split across bucket boundaries. Staged file polling is not a cloud connector or a deployed 24/7 service. Use a service supervisor and atomic file replacement if running the poller continuously. Before production, add retention, fresh-source monitoring, and a durable notification sink.
+
+## Implemented: opt-in model triage and reviewed RL data
+
+A local OpenAI-compatible backend supports Inkling 2 Mini and compatible
+open-weight models. Model triage runs out of band and only returns a
+defensive verdict with case-local evidence IDs. A separate human-review
+workflow captures redacted windows, splits related cases together, and
+exports training/evaluation JSONL with a deterministic reward function.
+Model output never labels its own training data or takes actions.
+
+Next, compare the deterministic rules against rules plus model triage on
+held-out approved-release, CI, uncertain, access-denied and suspicious cases.
+Measure new true detections, false alerts, and evidence accuracy. Use the
+export format to integrate a supported training backend (e.g. SkyRL or
+Tinker for Inkling 2 Mini) only after checking data-handling requirements.
+Keep model rollouts isolated from credentials, tools, and live targets.

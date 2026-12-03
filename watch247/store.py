@@ -27,15 +27,25 @@ class Store:
             CREATE TABLE IF NOT EXISTS events (
                 event_key TEXT PRIMARY KEY, kind TEXT NOT NULL,
                 event_time TEXT NOT NULL, actor TEXT, repo TEXT,
-                repo_key TEXT, token_key TEXT, bucket INTEGER NOT NULL
+                repo_key TEXT, token_key TEXT, bucket INTEGER NOT NULL,
+                request_result TEXT, public_setting INTEGER
             );
             CREATE INDEX IF NOT EXISTS access_window
                 ON events(token_key, bucket, repo_key);
+            CREATE INDEX IF NOT EXISTS event_window
+                ON events(bucket, event_time, event_key);
             CREATE TABLE IF NOT EXISTS findings (
                 finding_id TEXT PRIMARY KEY, rule TEXT NOT NULL,
                 event_time TEXT NOT NULL, evidence TEXT NOT NULL
             );
         """)
+        # Earlier MVP databases lack these two columns.
+        with self.db:
+            columns = {r["name"] for r in self.db.execute("PRAGMA table_info(events)")}
+            if "request_result" not in columns:
+                self.db.execute("ALTER TABLE events ADD COLUMN request_result TEXT")
+            if "public_setting" not in columns:
+                self.db.execute("ALTER TABLE events ADD COLUMN public_setting INTEGER")
 
     def close(self):
         self.db.close()
@@ -47,9 +57,10 @@ class Store:
             for ev in sorted(events, key=lambda e: (e.at, e.time, e.key)):
                 bucket = ev.at // BUCKET_SECONDS
                 cur.execute(
-                    "INSERT INTO events VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+                    "INSERT INTO events (event_key, kind, event_time, actor, repo, repo_key, "
+                    "token_key, bucket, request_result, public_setting) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
                     "ON CONFLICT(event_key) DO NOTHING",
-                    (ev.key, ev.kind, ev.time, ev.actor, ev.repo, ev.repo_key, ev.token_key, bucket),
+                    (ev.key, ev.kind, ev.time, ev.actor, ev.repo, ev.repo_key, ev.token_key, bucket, ev.request_result, ev.public_setting),
                 )
                 if not cur.rowcount:
                     continue
@@ -61,10 +72,11 @@ class Store:
                     self._record(cur, findings, "repo_set_public", ev.time, ev.key, evidence)
                 if ev.kind in SECURITY_DISABLED:
                     self._record(cur, findings, "security_control_disabled", ev.time, ev.key, evidence)
-                if ev.token_key and ev.repo_key:
+                if ev.token_key and ev.repo_key and ev.request_result == "allowed_read_success_response":
                     repos = cur.execute(
                         "SELECT MIN(repo) AS repo FROM events "
                         "WHERE token_key=? AND bucket=? AND repo_key IS NOT NULL "
+                        "AND request_result='allowed_read_success_response' "
                         "GROUP BY repo_key ORDER BY repo LIMIT ?",
                         (ev.token_key, bucket, REPO_THRESHOLD),
                     ).fetchall()

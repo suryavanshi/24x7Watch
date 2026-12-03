@@ -21,3 +21,60 @@ Replay the same file to see deduplication: `scan` prints only new findings, whil
 - Findings cover explicitly public repo settings, disabling selected organization security controls, and five distinct private repositories read with the same token ID in a fixed 10-minute UTC window. Private-repo reads require request logs; the standard audit export does not supply them.
 
 See [the plan](docs/PLAN.md) for the roadmap, telemetry limits, and production milestones.
+
+## Optional: local LLM triage
+
+`scan`, `watch`, and `findings` remain offline and never call a model. To
+triage one 10-minute window, run a trusted local OpenAI-compatible model server.
+For [Inkling 2 Mini](https://huggingface.co/thinkingmachines/Inkling-2-Mini),
+see the [official vLLM recipe](https://recipes.vllm.ai/thinkingmachines/Inkling-2-Mini)
+for current GPU and version requirements. For example:
+
+```sh
+vllm serve thinkingmachines/Inkling-2-Mini --host 127.0.0.1 --port 8000 \
+  --reasoning-parser inkling --max-model-len 8192
+python -m watch247 triage --db "$db_dir/watch.sqlite3"
+```
+
+Use `--model MODEL_ID --base-url http://127.0.0.1:PORT/v1` for other
+compatible servers/models. The endpoint must be an HTTP loopback IP.
+The model sees at most 96 structured events, with case-local identifiers
+and relative times, and returns a verdict and event-ID citations. A truncated
+case is flagged. There are no tools, account changes, or automatic paging,
+and the deterministic alert path is unaffected. Do not forward the model
+port to an untrusted proxy or remote server when processing private data.
+
+## Collect reviewed data for RL
+
+Collection is separate from inference and **opt-in per case**. Use the same
+opaque `--group` for related windows or variants of the same incident so
+they stay together in the deterministic train/eval split. Export files and
+the SQLite database are private operational data; don't commit them.
+
+```sh
+python -m watch247 capture --db "$db_dir/watch.sqlite3" --group demo-incident-1
+python -m watch247 cases --db "$db_dir/watch.sqlite3" --pending
+# Substitute the case_id and the event IDs the human reviewer actually observed.
+python -m watch247 review --db "$db_dir/watch.sqlite3" CASE_ID \
+  --verdict suspicious --evidence 1 2
+python -m watch247 export-rl --db "$db_dir/watch.sqlite3" \
+  --split train --output "$db_dir/train.jsonl"
+python -m watch247 export-rl --db "$db_dir/watch.sqlite3" \
+  --split eval --output "$db_dir/eval.jsonl"
+```
+
+Only reviewed cases export. Human verdicts and supporting event IDs are the
+gold labels; model predictions are not treated as ground truth. Each JSONL
+row includes the messages for a training rollout and the gold label for
+scoring, which must not be fed into the model prompt. Use
+`watch247.training.reward(completion, row)` as an offline reward for correct
+triage and grounded evidence. This is a portable data and reward interface,
+not a trainer-specific adapter or an automatic training job. A small pilot
+can leave either split empty. Review privacy and split quality before using
+real cases, and validate on a held-out set before changing any alert policy.
+
+For new logs, the bulk-read rule requires an allowed response with a
+successful HTTP status, not merely allowed authorization. It does not prove
+a completed file transfer or count SSH reads without a status. Replay into
+a **new** database to apply the revised detection logic to old inputs;
+a migration keeps previous events and findings rather than rewriting history.

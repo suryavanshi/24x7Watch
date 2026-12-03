@@ -11,6 +11,7 @@ import re
 MAX_PAYLOAD = 32 * 1024 * 1024
 IDENT = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}")
 EVENT_TYPE = re.compile(r"[A-Za-z0-9_.]{1,128}")
+SETTINGS_MESSAGE = re.compile(r"Updated settings of (model|dataset|space|kernel|bucket) ([A-Za-z0-9_.-]{1,128}/[A-Za-z0-9_.-]{1,128})")
 REPO_TYPES = {"model", "dataset", "space", "kernel", "bucket"}
 
 
@@ -37,6 +38,7 @@ class Event:
     repo_key: str | None
     token_key: str | None
     public_setting: bool
+    request_result: str | None
 
 
 def normalize(row: object) -> Event:
@@ -64,24 +66,41 @@ def normalize(row: object) -> Event:
     token = None
     repo = None
     repo_key = None
+    request_result = None
     if kind == "repo_request":
         name = access_repo.get("name")
         parts = name.split("/") if isinstance(name, str) and len(name) <= 257 else []
-        if len(parts) == 2 and all(ident(p) for p in parts):
+        repo_type = access_repo.get("type")
+        if (len(parts) == 2 and all(ident(p) for p in parts)
+                and isinstance(repo_type, str) and repo_type in REPO_TYPES):
             repo = name
+            repo_id = ident(access_repo.get("id"))
+            repo_key = digest(f"id:{repo_id}" if repo_id else f"{repo_type}:{repo}")
         is_read = (
             data.get("gitService") == "git-upload-pack"
             or ("gitService" not in data and data.get("method") == "GET"
                 and isinstance(data.get("path"), str) and bool(data["path"]))
         )
         token_id = ident(obj(row.get("token")).get("id"))
-        repo_id = ident(access_repo.get("id"))
-        repo_type = access_repo.get("type")
-        if (data.get("outcome") == "allowed" and access_repo.get("private") is True
-                and is_read and token_id and repo
-                and isinstance(repo_type, str) and repo_type in REPO_TYPES):
+        if token_id:
             token = digest(token_id)
-            repo_key = digest(repo_id or f"{repo_type}:{repo}")
+        if data.get("outcome") == "denied":
+            request_result = "denied"
+        elif data.get("outcome") == "allowed" and is_read and access_repo.get("private") is True:
+            status = data.get("statusCode")
+            if type(status) is not int:
+                request_result = "allowed_read_no_status"
+            elif 200 <= status < 300:
+                request_result = "allowed_read_success_response"
+            else:
+                request_result = "allowed_read_failed_response"
+        else:
+            request_result = "other"
+    elif kind == "repo.update_settings":
+        message = row.get("message")
+        matched = SETTINGS_MESSAGE.fullmatch(message) if isinstance(message, str) and len(message) < 300 else None
+        if matched and all(ident(p) for p in matched[2].split("/")):
+            repo_key = digest(f"{matched[1]}:{matched[2]}")
     event_id = ident(row.get("id")) or ident(row.get("_id"))
     if event_id:
         key = digest("id:" + event_id)
@@ -90,7 +109,7 @@ def normalize(row: object) -> Event:
         key = digest("payload:" + json.dumps(row, sort_keys=True, separators=(",", ":")))
     return Event(key, kind, int(dt.timestamp()),
                  dt.isoformat(timespec="microseconds"), actor, repo, repo_key, token,
-                 kind == "repo.update_settings" and data.get("private") is False)
+                 kind == "repo.update_settings" and data.get("private") is False, request_result)
 
 
 def load_events(path: Path) -> list[Event]:

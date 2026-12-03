@@ -18,12 +18,12 @@ SYNTHETIC = Path("examples/synthetic.ndjson")
 
 
 def request(n, *, repo=None, outcome="allowed", private=True, token="token-id", at=AT,
-            method="GET", git=None):
+            method="GET", git=None, status=200):
     row = {
         "schemaVersion": 1, "id": f"event-{n}", "type": "repo_request", "time": at,
         "token": {"id": token, "last4": "SECR"},
         "ip": "203.0.113.1",
-        "data": {"outcome": outcome, "method": method, "path": "hidden.txt",
+        "data": {"outcome": outcome, "statusCode": status, "method": method, "path": "hidden.txt",
                  "repo": {"name": f"demo/model-{n if repo is None else repo}",
                           "type": "model", "private": private}},
     }
@@ -84,12 +84,14 @@ class MonitorTest(unittest.TestCase):
         rows = [request(i, repo=0) for i in range(5)] + [
             request(6, outcome="denied"), request(7, private=False),
             request(8, token=None), request(9, method="POST", git="git-receive-pack"),
-            request(10, method="HEAD"),
+            request(10, method="HEAD"), request(11, status=500), request(12, status=None),
         ] + [{"id": "private", "time": AT, "type": "repo.update_settings",
               "data": {"private": True}}]
         with closing(Store(self.db)) as store:
             self.assertEqual(store.ingest([normalize(r) for r in rows]), [])
             self.assertEqual(list(store.findings(100)), [])
+            self.assertEqual(store.ingest([normalize(request(i, status=503)) for i in range(20, 25)]), [])
+            self.assertEqual(store.ingest([normalize(request(i, status=None)) for i in range(30, 35)]), [])
 
     def test_reads_across_batches_and_immutable_dedup(self):
         with closing(Store(self.db)) as store:
