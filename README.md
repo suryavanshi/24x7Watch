@@ -104,3 +104,9 @@ successful HTTP status, not merely allowed authorization. It does not prove
 a completed file transfer or count SSH reads without a status. Replay into
 a **new** database to apply the revised detection logic to old inputs;
 a migration keeps previous events and findings rather than rewriting history.
+
+## Detection benchmark
+
+Run `python -m watch247.benchmark` for the offline rules baseline, or add
+`--telemetry audit-only` to see which signals disappear without request logs.
+See [Hub-defense-v1](docs/BENCHMARK.md) for results, model scoring, and limits.
