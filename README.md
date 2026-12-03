@@ -44,6 +44,32 @@ case is flagged. There are no tools, account changes, or automatic paging,
 and the deterministic alert path is unaffected. Do not forward the model
 port to an untrusted proxy or remote server when processing private data.
 
+## Optional: Tinker-hosted inference
+
+To use your Tinker credits instead of running a local GPU, set
+`TINKER_API_KEY` in your shell or secret manager. Don't paste the key into
+chat, put it on the command line, or commit it. Try a synthetic case first:
+
+```sh
+db_dir="$(mktemp -d)"
+python -m watch247 scan examples/synthetic.ndjson --db "$db_dir/demo.sqlite3"
+python -m watch247 triage --provider tinker --db "$db_dir/demo.sqlite3"
+```
+
+This uses the standard [Tinker inference API](https://tinker-docs.thinkingmachines.ai/inference/openai/overview/)
+with `thinkingmachines/Inkling-2-Mini` by default. Use `--model` for another
+supported Tinker chat model ID or your saved sampling checkpoint. Each run
+makes one request with an output-token cap and no automatic retry. Tinker
+usage may consume credits; see [models and pricing](https://tinker-docs.thinkingmachines.ai/tinker/models/models_and_pricing/).
+If available on your account, you can explicitly choose
+`--model thinkingmachines/Inkling-2-Mini:peft:65536:free`.
+
+Selecting `--provider tinker` sends the redacted timeline to Tinker over
+HTTPS: event categories, relative times, and case-local integer aliases,
+not raw audit rows or names. Only use it for data you're allowed to send.
+Local inference remains the default. Scanning, watching, collecting labels,
+and exporting RL data still make no network calls.
+
 ## Collect reviewed data for RL
 
 Collection is separate from inference and **opt-in per case**. Use the same

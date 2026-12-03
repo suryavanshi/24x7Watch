@@ -1,14 +1,19 @@
-"""Read-only triage through a local OpenAI-compatible model endpoint."""
+"""Read-only triage through local or explicitly selected Tinker inference."""
 
 import http.client
 import ipaddress
 import json
 import math
+import os
 from urllib.parse import urlsplit
+
+from .cases import validate_redacted_case
 
 DEFAULT_MODEL = "thinkingmachines/Inkling-2-Mini"
 DEFAULT_BASE_URL = "http://127.0.0.1:8000/v1"
 DEFAULT_TIMEOUT = 30.0
+TINKER_HOST = "tinker.thinkingmachines.dev"
+TINKER_CHAT_PATH = "/services/tinker-prod/oai/api/v1/chat/completions"
 PROMPT_VERSION = "audit-triage-v1"
 VERDICTS = frozenset({"suspicious", "benign", "uncertain"})
 MAX_CASE_BYTES = 48 * 1024
@@ -101,52 +106,76 @@ def _unique_json_fields(pairs):
     return result
 
 
-def triage(case, *, base_url=DEFAULT_BASE_URL, model=DEFAULT_MODEL, timeout=DEFAULT_TIMEOUT):
-    """Return a validated shadow-mode assessment without persisting model text.
+def triage(case, *, provider="local", base_url=None, model=DEFAULT_MODEL, timeout=DEFAULT_TIMEOUT):
+    """Return validated triage without persisting model text or retrying requests.
 
-    Only a direct, explicitly loopback HTTP endpoint is permitted. The timeout
-    is a socket timeout. The client neither follows redirects nor uses proxies.
+    Local inference uses explicit loopback HTTP. Tinker is opt-in and sends only
+    a validated redacted case to its fixed HTTPS endpoint.
     """
-    host, port = _local_endpoint(base_url)
     if not isinstance(model, str) or not model.strip() or len(model) > 200:
         raise TriageError("invalid model name")
     if (type(timeout) not in (float, int) or not 0 < timeout <= 120
             or not math.isfinite(timeout)):
         raise TriageError("timeout must be between 0 and 120 seconds")
-    body = json.dumps({
-        "model": model,
-        "messages": build_messages(case),
-        "temperature": 0,
-        "max_tokens": 2048,
-        "stream": False,
-    }).encode("utf-8")
 
-    # Direct HTTPConnection bypasses environment proxy settings and cannot redirect.
-    conn = http.client.HTTPConnection(host, port, timeout=timeout)
+    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    payload = {"model": model, "temperature": 0, "stream": False}
+    if provider == "local":
+        host, port = _local_endpoint(DEFAULT_BASE_URL if base_url is None else base_url)
+        connect = http.client.HTTPConnection
+        path = "/v1/chat/completions"
+        payload["max_tokens"] = 2048
+        target = "local model"
+    elif provider == "tinker":
+        if base_url is not None:
+            raise TriageError("--base-url is only supported for the local provider")
+        key = os.environ.get("TINKER_API_KEY", "")
+        if not key or len(key) > 4096 or any(not 33 <= ord(ch) <= 126 for ch in key):
+            raise TriageError("set a valid TINKER_API_KEY in your environment")
+        validate_redacted_case(case)
+        headers["Authorization"] = f"Bearer {key}"
+        connect = http.client.HTTPSConnection
+        host, port, path = TINKER_HOST, 443, TINKER_CHAT_PATH
+        payload["max_completion_tokens"] = 2048
+        if model.startswith("thinkingmachines/Inkling"):
+            payload["reasoning_effort"] = "low"
+        target = "Tinker"
+    else:
+        raise TriageError("unknown model provider")
+
+    payload["messages"] = build_messages(case)
+    body = json.dumps(payload).encode("utf-8")
+    # Direct connections ignore proxy settings and cannot follow redirects.
+    # HTTPSConnection verifies the Tinker hostname with the default TLS context.
+    conn = connect(host, port, timeout=timeout)
     try:
-        conn.request("POST", "/v1/chat/completions", body=body,
-                     headers={"Content-Type": "application/json", "Accept": "application/json"})
+        conn.request("POST", path, body=body, headers=headers)
         with conn.getresponse() as response:
             if response.status != 200:
-                raise TriageError(f"local model returned HTTP {response.status}")
+                hint = {
+                    401: "; check TINKER_API_KEY",
+                    403: "; check model and account access",
+                    429: "; check rate limits before retrying",
+                }.get(response.status, "") if provider == "tinker" else ""
+                raise TriageError(f"{target} returned HTTP {response.status}{hint}")
             raw = response.read(MAX_RESPONSE_BYTES + 1)
     except (OSError, http.client.HTTPException):
-        raise TriageError("local model request failed") from None
+        raise TriageError(f"{target} request failed") from None
     finally:
         conn.close()
 
     if len(raw) > MAX_RESPONSE_BYTES:
-        raise TriageError("local model response exceeds the size limit")
+        raise TriageError(f"{target} response exceeds the size limit")
     try:
         envelope = json.loads(raw)
         choices = envelope["choices"]
         if not isinstance(choices, list) or len(choices) != 1:
-            raise TriageError("expected one local model completion")
+            raise TriageError(f"expected one {target} completion")
         choice = choices[0]
         message = choice["message"]
         if (choice.get("finish_reason") not in (None, "stop")
                 or message.get("tool_calls") or message.get("function_call")):
-            raise TriageError("local model did not return a plain completed assessment")
+            raise TriageError(f"{target} did not return a plain completed assessment")
         content = message["content"]
         if not isinstance(content, str):
             raise TriageError("invalid model JSON")
@@ -154,5 +183,5 @@ def triage(case, *, base_url=DEFAULT_BASE_URL, model=DEFAULT_MODEL, timeout=DEFA
     except TriageError:
         raise
     except (ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError):
-        raise TriageError("invalid local model response") from None
+        raise TriageError(f"invalid {target} response") from None
     return validate_assessment(result, case)

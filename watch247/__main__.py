@@ -16,7 +16,7 @@ from .cases import latest_case
 from .events import load_events
 from .store import Store
 from .training import TrainingStore
-from .triage import DEFAULT_BASE_URL, DEFAULT_MODEL, DEFAULT_TIMEOUT, triage
+from .triage import DEFAULT_MODEL, DEFAULT_TIMEOUT, triage
 
 SUFFIXES = (".json", ".jsonl", ".ndjson", ".json.gz", ".jsonl.gz", ".ndjson.gz")
 INPUT_ERRORS = (ValueError, OSError, EOFError, OverflowError, RecursionError, zlib.error)
@@ -89,7 +89,9 @@ def main():
             cmd.add_argument("--bucket-start", type=int,
                              help="UTC epoch seconds at a 10-minute boundary (default: latest)")
         if command == "triage":
-            cmd.add_argument("--base-url", default=DEFAULT_BASE_URL)
+            cmd.add_argument("--provider", choices=("local", "tinker"), default="local",
+                             help="Tinker sends the redacted case to a hosted API")
+            cmd.add_argument("--base-url", help="override the local loopback endpoint only")
             cmd.add_argument("--model", default=DEFAULT_MODEL)
             cmd.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT)
         if command == "capture":
@@ -136,7 +138,8 @@ def model_or_training(store, args):
     try:
         if args.command == "triage":
             case = latest_case(store.db, args.bucket_start)
-            verdict = triage(case, base_url=args.base_url, model=args.model, timeout=args.timeout)
+            verdict = triage(case, provider=args.provider, base_url=args.base_url,
+                             model=args.model, timeout=args.timeout)
             emit([{"model": args.model, "case": case, "assessment": verdict}])
             return 0
 

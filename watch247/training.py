@@ -4,6 +4,7 @@ import hashlib
 import json
 import sqlite3
 
+from .cases import validate_redacted_case
 from .triage import PROMPT_VERSION, build_messages, validate_assessment
 
 SCHEMA_VERSION = 1
@@ -11,15 +12,6 @@ REWARD_VERSION = 1
 SPLITS = ("train", "eval")
 MAX_CASE_BYTES = 64 * 1024
 MAX_CANDIDATE_CHARS = 8192
-EVENT_KINDS = {
-    "repository_set_public", "repository_settings", "repository_request",
-    "security_control_disabled", "other_audit",
-}
-REQUEST_KINDS = {
-    "allowed_read_success_response", "allowed_read_failed_response",
-    "allowed_read_no_status", "denied", "other", "legacy_read",
-}
-ALIASES = {"actor", "repo", "credential"}
 
 
 def _json(value):
@@ -42,29 +34,6 @@ def _event_ids(case):
     return ids
 
 
-def _validate_capture(case):
-    if (not isinstance(case, dict) or set(case) != {"events", "truncated"}
-            or type(case["truncated"]) is not bool):
-        raise ValueError("expected a redacted triage case")
-    _event_ids(case)
-    required = {"id", "seconds", "kind"}
-    for event in case["events"]:
-        if not isinstance(event, dict) or not required <= set(event) <= (
-            required | ALIASES | {"request"}
-        ):
-            raise ValueError("unexpected field in redacted case")
-        if type(event["seconds"]) is not int or not 0 <= event["seconds"] < 600:
-            raise ValueError("expected relative event time within ten minutes")
-        if type(event["kind"]) is not str or event["kind"] not in EVENT_KINDS:
-            raise ValueError("unknown redacted event kind")
-        if "request" in event and (
-            type(event["request"]) is not str or event["request"] not in REQUEST_KINDS
-        ):
-            raise ValueError("unknown redacted request kind")
-        if any(type(event[k]) is not int or event[k] < 1 for k in ALIASES & set(event)):
-            raise ValueError("expected case-local integer aliases")
-
-
 class TrainingStore:
     """Store only redacted cases and human labels; never model completions."""
 
@@ -84,7 +53,7 @@ class TrainingStore:
         """Capture an already-redacted case, grouped by incident or scenario family."""
         if not isinstance(group, str) or not group.strip() or len(group) > 256:
             raise ValueError("group must contain between 1 and 256 characters")
-        _validate_capture(case)
+        validate_redacted_case(case)
         encoded = _json(case)
         if len(encoded.encode("utf-8")) > MAX_CASE_BYTES:
             raise ValueError("case exceeds training capture limit")

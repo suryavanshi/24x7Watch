@@ -10,6 +10,42 @@ REQUEST_RESULTS = frozenset({
     "allowed_read_no_status", "denied", "other",
 })
 
+EVENT_KINDS = {
+    "repository_set_public", "repository_settings", "repository_request",
+    "security_control_disabled", "other_audit",
+}
+ALIASES = {"actor", "repo", "credential"}
+
+
+def validate_redacted_case(case):
+    if (not isinstance(case, dict) or set(case) != {"events", "truncated"}
+            or type(case["truncated"]) is not bool):
+        raise ValueError("expected a redacted triage case")
+    events = case["events"]
+    if not isinstance(events, list) or not 1 <= len(events) <= MAX_EVENTS:
+        raise ValueError("expected a bounded, nonempty redacted timeline")
+    ids = set()
+    required = {"id", "seconds", "kind"}
+    for event in case["events"]:
+        if not isinstance(event, dict) or not required <= set(event) <= (
+            required | ALIASES | {"request"}
+        ):
+            raise ValueError("unexpected field in redacted case")
+        eid = event["id"]
+        if type(eid) is not int or not 1 <= eid <= MAX_EVENTS or eid in ids:
+            raise ValueError("expected unique case-local event IDs")
+        ids.add(eid)
+        if type(event["seconds"]) is not int or not 0 <= event["seconds"] < BUCKET_SECONDS:
+            raise ValueError("expected relative event time within ten minutes")
+        if type(event["kind"]) is not str or event["kind"] not in EVENT_KINDS:
+            raise ValueError("unknown redacted event kind")
+        if "request" in event and (
+            type(event["request"]) is not str or event["request"] not in REQUEST_RESULTS | {"legacy_read"}
+        ):
+            raise ValueError("unknown redacted request kind")
+        if any(type(event[k]) is not int or not 1 <= event[k] <= MAX_EVENTS for k in ALIASES & set(event)):
+            raise ValueError("expected case-local integer aliases")
+
 
 def latest_case(db, bucket_start: int | None = None) -> dict:
     """Return one 10-minute case. Explicit bucket starts are UTC epoch seconds."""
